@@ -103,7 +103,10 @@ PY
 | **Outbox pattern** | Событие пишется в таблицу `outbox` в той же транзакции, что и платёж; `relay` (поллинг `outbox WHERE sent=false`, `FOR UPDATE SKIP LOCKED`) публикует в `payments.new` и помечает sent |
 | **Идемпотентность** | Уникальный `idempotency_key` + fingerprint тела (sha256 канонического JSON, каноническая сумма: `100.5 ≡ 100.50`). Fingerprint считается в use case, а не в HTTP-слое; `IntegrityError` ловится в репозитории и превращается в `IdempotencyViolation`. Повтор → тот же платёж, конфликт → 409 |
 | **Retry** | Ошибки consumer'а (БД и т.п.) → очередь `payments.new.retry.N` с TTL `base·factor^(N-1)` и dead-letter назад в `payments.new`; N≤3. Счётчик попыток едет в заголовке `x-attempt` (x-death теряется при перепубликации) |
-| **Клейм обработки** | Перед вызовом шлюза: `UPDATE ... SET locked_until = now() + PAYMENT_CLAIM_TTL_SECONDS WHERE status='pending' AND (locked_until IS NULL OR locked_until < now())`. Дубликат сообщения клейм не получит → **двойного списания нет**; клейм истекает, поэтому упавший consumer не блокирует платёж. В шлюз дополнительно передаётся `idempotency_key` |
+| **Клейм обработки** | Перед вызовом шлюза: `UPDATE ... SET locked_until = now() + PAYMENT_CLAIM_TTL_SECONDS WHERE status='pending' AND (locked_until IS NULL OR locked_until < now())`. Дубликат сообщения клейм не получит → **двойного списания нет**. При любом сбое после клейма он **снимается** (`release_claim` по токену), поэтому ретраи не истекают впустую. Если клейм занят, а платёж ещё `pending` — бросается `PaymentBusy`, сообщение идёт по retry/DLQ (не ack'ается молча). В шлюз дополнительно передаётся `idempotency_key` |
+| **Клейм и тайминги** | `PAYMENT_CLAIM_TTL_SECONDS` (30 с) покрывает шлюз (`PAYMENT_PROCESS_MAX_SECONDS`) + финализацию; от «медленного шлюза» дополнительно защищает `idempotency_key`. Дубликат сообщения ждёт освобождения клейма до `PAYMENT_CLAIM_WAIT_SECONDS` (15 с) и, если платёж стал финальным, тихо завершается — без retry-шума и DLQ |
+| **Согласованность клейма и ретраев** | Настройки проверяются на старте: `claim_ttl_seconds ≤ retry_wait_budget`, где бюджет = `max_attempts × claim_wait_seconds + TTL retry-очередей`. Иначе при `kill -9` consumer'а (клейм не снимается) все попытки истекут раньше, чем клейм протухнет, и сообщение уйдёт в DLQ с платежом в `pending`. Проверяется и нижняя граница: `claim_ttl_seconds ≥ PAYMENT_PROCESS_MAX_SECONDS + PAYMENT_CLAIM_FINALIZE_MARGIN_SECONDS` (иначе клейм короче шлюза), и строгий запас: `TTL + 2 × PAYMENT_CLAIM_POLL_SECONDS < бюджет`. С дефолтами TTL 30 с, бюджет 48 с — дубликат перехватывает клейм и доводит платёж до финала |
+| **Недоступность брокера** | `PublisherUnavailable` (соединение/канал) **не считается попыткой записи**: батч прерывается, уже опубликованное коммитится, `attempts` не растёт. Иначе рестарт RabbitMQ на 10 секунд «сжёг» бы лимит и все записи ушли бы в `failed` |
 | **Poison-запись outbox** | Ошибка публикации одной записи не роняет батч: у записи растёт `attempts`, после `PAYMENT_OUTBOX_MAX_ATTEMPTS` она помечается `failed` и не мешает остальным |
 | **DLQ** | После 3 попыток сообщение уходит в `payments.dlq` (и из main по `x-dead-letter`) |
 | **Webhook retry** | Попытки с экспоненциальной задержкой (`ExponentialBackoffRetryPolicy`), статус платежа уже закоммичен и от webhook не зависит |
@@ -120,6 +123,17 @@ PY
   лимиты на `description` (1000) и `metadata` (8 KB), сумма ≤ `Numeric(19,4)`.
 - **Fingerprint** считается от канонической суммы (`100.5` ≡ `100.50`) — без ложных 409.
 - **Webhook-payload компактный**: без `metadata` и собственного `webhook_url`.
+
+## Воспроизводимые проверки
+
+| Сценарий | Как запустить | Что проверяет |
+|---|---|---|
+| SIGKILL consumer'а посреди обработки | `./scripts/chaos_kill9.sh` | клейм остаётся после `docker kill --signal=KILL`, дубликат дожидается протухания TTL, перехватывает клейм и доводит платёж до финала; клейм снят, новых записей в DLQ нет (сравнение с числом до сценария) |
+| Полный поток API → outbox → consumer → webhook | `pytest tests/e2e` | 202, идемпотентный повтор, 409, смена статуса, HMAC-подпись от сырых байтов |
+| Outbox против реального PostgreSQL | `pytest tests/integration` | атомарность UoW, claim/finalize/release, poison-записи |
+
+`scripts/chaos_kill9.sh` выполняется и в CI (job **E2E**), поэтому гарантия
+«платёж не застревает после жёсткого падения» подтверждается автоматически, а не словами.
 
 ## Ограничения (осознанные)
 
@@ -139,6 +153,14 @@ PY
   outbox — не реализовано (см. пункт про гарантию доставки).
 - **Политика retry/DLQ** вынесена в адаптер `adapters/messaging/routing.py`;
   entrypoint только вызывает её.
+- **Миграция `0001_initial` правилась на месте** (в неё входят `locked_until`,
+  `failed`, `attempts`). Для уже применённой схемы Alembic её не перенакатит —
+  нужен `docker compose down -v` (чистый стенд) или отдельная ревизия.
+- **Занятый клейм**: дубликат ждёт до `PAYMENT_CLAIM_WAIT_SECONDS`; если клейм так
+  и не освободился (первый consumer завис или шлюз медленнее TTL), сообщение уходит
+  в retry/DLQ — это корректное поведение, DLQ разбирается вручную.
+- **Отмена задачи (SIGTERM)** теперь тоже снимает клейм: `except BaseException`
+  + `asyncio.shield`, поэтому `CancelledError` не оставляет платёж заблокированным.
 
 ## Разработка
 
