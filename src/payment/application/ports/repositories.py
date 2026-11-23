@@ -2,27 +2,34 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from types import TracebackType
+from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
 from payment.domain.model.payment import Payment
 from payment.domain.model.value_objects import PaymentId
 
+
 # Статусы задачи доставки webhook (таблица webhook_deliveries).
-DELIVERY_PENDING = "pending"
-DELIVERY_DELIVERING = "delivering"
-DELIVERY_DELIVERED = "delivered"
-DELIVERY_FAILED = "failed"
+class WebhookDeliveryStatus(StrEnum):
+    PENDING = "pending"
+    DELIVERING = "delivering"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+
 
 # Кто публикует запись outbox: relay ('relay') или никто — строка хранится для
 # consumer'а ('local'). Второй режим нужен, чтобы не выдавать запись за
 # отправленную: sent остаётся честным флагом публикации.
-DISPATCH_RELAY = "relay"
-DISPATCH_LOCAL = "local"
+class OutboxDispatch(StrEnum):
+    RELAY = "relay"
+    LOCAL = "local"
 
 
-@dataclass(slots=True)
+@dataclass(
+    slots=True,
+    kw_only=True,
+)
 class OutboxRecord:
     """Строка outbox (доменно-нейтральная).
 
@@ -38,10 +45,13 @@ class OutboxRecord:
     attempts: int = 0
     failed: bool = False
     event_type: str = ""
-    dispatch: str = DISPATCH_RELAY
+    dispatch: OutboxDispatch = OutboxDispatch.RELAY
 
 
-@dataclass(slots=True)
+@dataclass(
+    slots=True,
+    kw_only=True,
+)
 class WebhookDelivery:
     """Состояние доставки одного webhook-события.
 
@@ -53,14 +63,20 @@ class WebhookDelivery:
 
     event_id: str
     payment_id: UUID
-    status: str = DELIVERY_PENDING
+    status: WebhookDeliveryStatus = WebhookDeliveryStatus.PENDING
     attempts: int = 0
     last_error: str | None = None
     locked_until: datetime | None = None
 
 
 class PaymentRepository(Protocol):
-    async def add(self, payment: Payment) -> None:
+    """Контракт чтения и изменения платежей в рамках текущей транзакции."""
+
+    async def add(
+        self,
+        *,
+        payment: Payment,
+    ) -> None:
         """Пишет платёж в текущую транзакцию; коммит делает UoW.
 
         Конфликт unique(idempotency_key) отдаётся как IdempotencyViolation,
@@ -68,7 +84,12 @@ class PaymentRepository(Protocol):
         """
         ...
 
-    async def try_claim(self, payment_id: PaymentId, ttl_seconds: float) -> datetime | None:
+    async def try_claim(
+        self,
+        *,
+        payment_id: PaymentId,
+        ttl_seconds: float,
+    ) -> datetime | None:
         """Атомарный клейм обработки: pending -> locked_until = now() + ttl.
 
         Возвращает токен клейма (UTC-время), либо None, если платёж уже
@@ -77,11 +98,21 @@ class PaymentRepository(Protocol):
         """
         ...
 
-    async def release_claim(self, payment_id: PaymentId, claim_token: datetime) -> None:
+    async def release_claim(
+        self,
+        *,
+        payment_id: PaymentId,
+        claim_token: datetime,
+    ) -> None:
         """Снимает клейм, если он всё ещё принадлежит claim_token."""
         ...
 
-    async def try_finalize(self, payment: Payment, claim_token: datetime) -> bool:
+    async def try_finalize(
+        self,
+        *,
+        payment: Payment,
+        claim_token: datetime,
+    ) -> bool:
         """Атомарно фиксирует финальный статус под клеймом claim_token.
 
         Возвращает False, если платёж уже обработан/клейм устарел —
@@ -89,20 +120,35 @@ class PaymentRepository(Protocol):
         """
         ...
 
-    async def get(self, payment_id: PaymentId) -> Payment | None: ...
+    async def get(
+        self,
+        *,
+        payment_id: PaymentId,
+    ) -> Payment | None: ...
 
-    async def get_by_idempotency_key(self, key: str) -> Payment | None: ...
+    async def get_by_idempotency_key(
+        self,
+        *,
+        key: str,
+    ) -> Payment | None: ...
 
 
 class OutboxRepository(Protocol):
-    async def find_event(self, *, aggregate_id: str, event_type: str) -> OutboxRecord | None: ...
+    """Контракт атомарного хранения и выборки событий для публикации."""
+
+    async def find_event(
+        self,
+        *,
+        aggregate_id: str,
+        event_type: str,
+    ) -> OutboxRecord | None: ...
 
     async def add(
         self,
         *,
         payload: dict[str, object],
         aggregate_id: str,
-        dispatch: str = DISPATCH_RELAY,
+        dispatch: OutboxDispatch = OutboxDispatch.RELAY,
     ) -> OutboxRecord:
         """Пишет событие в текущую транзакцию — ту же, что и сам агрегат.
 
@@ -112,7 +158,11 @@ class OutboxRepository(Protocol):
         """
         ...
 
-    async def fetch_unsent(self, batch: int = 100) -> list[OutboxRecord]:
+    async def fetch_unsent(
+        self,
+        *,
+        batch: int = 100,
+    ) -> list[OutboxRecord]:
         """Неотправленные и публикуемые записи пачкой, старые первыми.
 
         Записи захватываются на время транзакции (в SQL-адаптере — SKIP LOCKED),
@@ -123,9 +173,18 @@ class OutboxRepository(Protocol):
         """
         ...
 
-    async def mark_sent(self, record_id: object) -> None: ...
+    async def mark_sent(
+        self,
+        *,
+        record_id: object,
+    ) -> None: ...
 
-    async def mark_attempt_failed(self, record_id: object, max_attempts: int) -> bool:
+    async def mark_attempt_failed(
+        self,
+        *,
+        record_id: object,
+        max_attempts: int,
+    ) -> bool:
         """Инкремент attempts; True — запись окончательно помечена failed."""
         ...
 
@@ -133,11 +192,21 @@ class OutboxRepository(Protocol):
 class WebhookDeliveryRepository(Protocol):
     """Задача доставки webhook: идемпотентное создание + клейм от дубликатов."""
 
-    async def create_if_absent(self, *, event_id: str, payment_id: UUID) -> WebhookDelivery:
+    async def create_if_absent(
+        self,
+        *,
+        event_id: str,
+        payment_id: UUID,
+    ) -> WebhookDelivery:
         """INSERT ... ON CONFLICT DO NOTHING: повтор сообщения не плодит задачи."""
         ...
 
-    async def try_claim(self, event_id: str, ttl_seconds: float) -> datetime | None:
+    async def try_claim(
+        self,
+        *,
+        event_id: str,
+        ttl_seconds: float,
+    ) -> datetime | None:
         """Клейм доставки: pending/delivering с истёкшим клеймом -> delivering.
 
         Возвращает fencing token (UTC-время истечения) либо None: событие уже
@@ -146,11 +215,21 @@ class WebhookDeliveryRepository(Protocol):
         """
         ...
 
-    async def release_claim(self, event_id: str, claim_token: datetime) -> None:
+    async def release_claim(
+        self,
+        *,
+        event_id: str,
+        claim_token: datetime,
+    ) -> None:
         """Снимает клейм, только если он всё ещё принадлежит claim_token."""
         ...
 
-    async def mark_delivered(self, event_id: str, claim_token: datetime) -> bool:
+    async def mark_delivered(
+        self,
+        *,
+        event_id: str,
+        claim_token: datetime,
+    ) -> bool:
         """Фиксирует доставку ТОЛЬКО под своим клеймом (fencing token).
 
         False — клейм устарел (истёк TTL, событие перехватил новый владелец):
@@ -159,7 +238,12 @@ class WebhookDeliveryRepository(Protocol):
         ...
 
     async def mark_attempt_failed(
-        self, event_id: str, claim_token: datetime, max_attempts: int, error: str
+        self,
+        *,
+        event_id: str,
+        claim_token: datetime,
+        max_attempts: int,
+        error: str,
     ) -> tuple[int, bool] | None:
         """+1 к attempts под своим клеймом; (всего попыток, окончательно ли упало).
 
@@ -167,25 +251,8 @@ class WebhookDeliveryRepository(Protocol):
         """
         ...
 
-    async def get(self, event_id: str) -> WebhookDelivery | None: ...
-
-
-class AbstractUnitOfWork(Protocol):
-    """Единица работы: коммит атомарен для payments + outbox + webhook_deliveries."""
-
-    payments: PaymentRepository
-    outbox: OutboxRepository
-    webhook_deliveries: WebhookDeliveryRepository
-
-    async def __aenter__(self) -> "AbstractUnitOfWork": ...
-
-    async def __aexit__(
+    async def get(
         self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None: ...
-
-    async def commit(self) -> None: ...
-
-    async def rollback(self) -> None: ...
+        *,
+        event_id: str,
+    ) -> WebhookDelivery | None: ...
