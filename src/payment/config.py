@@ -23,6 +23,8 @@ class Settings(BaseSettings):
             "change-me-webhook-signing-secret",
             "change-this-api-key",
             "change-this-webhook-secret",
+            "local-dev-key",
+            "local-webhook-secret",
         }
     )
 

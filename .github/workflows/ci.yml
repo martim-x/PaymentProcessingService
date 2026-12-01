@@ -95,14 +95,16 @@ jobs:
   e2e:
     name: E2E (docker compose)
     runs-on: ubuntu-latest
-    # Флаг нужен не только первому `up`: каждый `docker compose up/start` в job'е
-    # пересоздаёт consumer и подставляет значение заново из окружения. Без него
-    # SSRF-гард отвергает host.docker.internal, и webhook-сценарии получают
-    # «private address 172.17.0.1» вместо HTTP-запроса.
+    # Сохраняем разрешение локального webhook при пересоздании consumer через up.
+    # start запускает существующий контейнер с прежним окружением.
     env:
       PAYMENT_WEBHOOK_ALLOW_PRIVATE_HOSTS: "true"
     steps:
       - uses: actions/checkout@v4
+      - name: Создать эфемерные секреты для тестового стека
+        run: |
+          echo "PAYMENT_API_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          echo "PAYMENT_WEBHOOK_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.15.2"
@@ -113,7 +115,7 @@ jobs:
       - name: Дождаться готовности API
         run: |
           for i in $(seq 1 60); do
-            if curl -sf -H "X-API-Key: ${PAYMENT_API_KEY:-local-dev-key}" http://localhost:8000/health > /dev/null; then echo "API ready"; exit 0; fi
+            if curl -sf -H "X-API-Key: ${PAYMENT_API_KEY:?}" http://localhost:8000/health > /dev/null; then echo "API ready"; exit 0; fi
             sleep 2
           done
           echo "API did not become ready"; docker compose logs --tail 100; exit 1
@@ -121,19 +123,15 @@ jobs:
         run: pytest tests/e2e -q
         env:
           PAYMENT_API_URL: http://localhost:8000
-          PAYMENT_API_KEY: local-dev-key
       - name: "Chaos: SIGKILL consumer'а во время обработки"
         run: ./scripts/chaos_kill9.sh
-        env:
-          PAYMENT_API_KEY: local-dev-key
-      # Без флага тест пропускается, поэтому DLQ-путь раньше не проверялся в CI.
+      # DLQ-сценарий включается явно: он читает сообщения тестовой очереди.
       # Management API RabbitMQ опубликован compose'ом на 15673 (guest:guest).
       - name: "DLQ E2E: три неудачных webhook → payments.dlq"
         run: pytest tests/e2e/test_failed_webhook_dlq.py -q
         env:
           PAYMENT_RUN_DLQ_E2E: "1"
           PAYMENT_API_URL: http://localhost:8000
-          PAYMENT_API_KEY: local-dev-key
           PAYMENT_RABBITMQ_MANAGEMENT_URL: http://localhost:15673
           PAYMENT_RABBITMQ_MANAGEMENT_API_KEY: "guest:guest"
           PAYMENT_E2E_WEBHOOK_PORT: "9000"

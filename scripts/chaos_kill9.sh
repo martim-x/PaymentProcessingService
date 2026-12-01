@@ -16,6 +16,9 @@
 # Требования: поднятый `docker compose up -d`, curl, docker.
 set -euo pipefail
 
+: "${PAYMENT_API_KEY:?Export PAYMENT_API_KEY for the test stack}"
+: "${PAYMENT_WEBHOOK_SECRET:?Export PAYMENT_WEBHOOK_SECRET for the test stack}"
+
 cd "$(dirname "$0")/.."
 
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-payment-service}"
@@ -35,7 +38,7 @@ fi
 export PAYMENT_WEBHOOK_ALLOW_PRIVATE_HOSTS="${ALLOW_PRIVATE:-false}"
 
 API_URL="${PAYMENT_API_URL:-http://localhost:8000}"
-API_KEY="${PAYMENT_API_KEY:-local-dev-key}"
+API_KEY="$PAYMENT_API_KEY"
 GATEWAY_SECONDS="${CHAOS_GATEWAY_SECONDS:-20}"
 TIMEOUT_SECONDS="${CHAOS_TIMEOUT_SECONDS:-120}"
 WEBHOOK_PORT="${CHAOS_WEBHOOK_PORT:-9001}"

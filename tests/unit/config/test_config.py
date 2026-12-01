@@ -10,6 +10,12 @@ pytestmark = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def disable_local_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не позволяет конфигурационным тестам читать локальный .env разработчика."""
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+
+
 def make_settings(**overrides) -> Settings:
     return Settings(
         api_key="k" * 10,
@@ -68,7 +74,7 @@ class TestClaimBudget:
         assert settings.retry_wait_budget == pytest.approx(33.0)
 
     def test_ttl_above_budget_is_rejected(self) -> None:
-        # сценарий из ревью: TTL 60с не даёт дубликату дожить до перехвата
+        # TTL 60с превышает бюджет ожидания дубликата и не даёт перехватить клейм.
         with pytest.raises(
             ValueError,
             match="duplicate-wait budget",
@@ -259,6 +265,52 @@ class TestNumericLimits:
 
 
 class TestSecrets:
+    @pytest.mark.parametrize("field", ["api_key", "webhook_secret"])
+    @pytest.mark.parametrize(
+        "placeholder",
+        [
+            "local-dev-key",
+            "local-webhook-secret",
+            " LOCAL-DEV-KEY ",
+            " LOCAL-WEBHOOK-SECRET ",
+        ],
+    )
+    def test_compose_local_placeholders_are_rejected(
+        self, field: str, placeholder: str
+    ) -> None:
+        with pytest.raises(ValueError, match="insecure default"):
+            Settings(
+                api_key=placeholder if field == "api_key" else "k" * 10,
+                webhook_secret=placeholder if field == "webhook_secret" else "s" * 10,
+            )
+
+    @pytest.mark.parametrize("field", ["api_key", "webhook_secret"])
+    def test_missing_secret_is_rejected(
+        self, field: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv(f"PAYMENT_{field.upper()}", raising=False)
+
+        with pytest.raises(ValueError, match=f"PAYMENT_{field.upper()}"):
+            if field == "api_key":
+                Settings(webhook_secret="s" * 10)
+            else:
+                Settings(api_key="k" * 10)
+
+    @pytest.mark.parametrize("field", ["api_key", "webhook_secret"])
+    @pytest.mark.parametrize("blank", ["", "   "])
+    def test_blank_secret_is_rejected(self, field: str, blank: str) -> None:
+        with pytest.raises(ValueError, match=f"PAYMENT_{field.upper()}"):
+            Settings(
+                api_key=blank if field == "api_key" else "k" * 10,
+                webhook_secret=blank if field == "webhook_secret" else "s" * 10,
+            )
+
+    def test_explicit_non_placeholder_secrets_are_accepted(self) -> None:
+        settings = make_settings()
+
+        assert settings.api_key == "k" * 10
+        assert settings.webhook_secret == "s" * 10
+
     def test_empty_key_is_rejected(self) -> None:
         with pytest.raises(
             ValueError,

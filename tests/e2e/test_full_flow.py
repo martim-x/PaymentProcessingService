@@ -23,20 +23,21 @@ API_URL = os.environ.get(
     "PAYMENT_API_URL",
     "http://localhost:8000",
 )
-API_KEY = os.environ.get(
-    "PAYMENT_API_KEY",
-    "local-dev-key",
-)
-WEBHOOK_SECRET = os.environ.get(
-    "PAYMENT_WEBHOOK_SECRET",
-    "local-webhook-secret",
-)
+API_KEY = os.environ.get("PAYMENT_API_KEY", "")
+WEBHOOK_SECRET = os.environ.get("PAYMENT_WEBHOOK_SECRET", "")
 WEBHOOK_PORT = int(
     os.environ.get(
         "PAYMENT_E2E_WEBHOOK_PORT",
         "9000",
     )
 )
+
+
+@pytest.fixture(autouse=True)
+def require_e2e_secrets() -> None:
+    """Проверяет явную настройку ключей до обращения к тестовому стенду."""
+    if not API_KEY.strip() or not WEBHOOK_SECRET.strip():
+        pytest.fail("E2E requires explicit PAYMENT_API_KEY and PAYMENT_WEBHOOK_SECRET")
 
 
 class WebhookCollector:
