@@ -1,4 +1,4 @@
-"""RabbitMQ queue naming, retry policy application, and declarations."""
+"""Имена очередей RabbitMQ, политика повторов и объявления топологии."""
 
 from faststream.rabbit import RabbitBroker, RabbitQueue
 
@@ -6,14 +6,14 @@ from payment.domain.policies.retry_policy import ExponentialBackoffRetryPolicy
 
 
 class RabbitTopology:
-    """Own RabbitMQ queue names, retry queues, and broker declarations."""
+    """Определяет имена очередей RabbitMQ и объявляет топологию брокера."""
 
     MAIN_QUEUE = "payments.new"
     DLQ_QUEUE = "payments.dlq"
 
     @staticmethod
     def retry_queue_prefix(queue_name: str) -> str:
-        """Return the prefix shared by regular retry queues."""
+        """Возвращает общий префикс обычных очередей повторной доставки."""
         return f"{queue_name}.retry."
 
     @staticmethod
@@ -22,12 +22,12 @@ class RabbitTopology:
 
     @staticmethod
     def infra_retry_queue_name(queue_name: str, attempt: int) -> str:
-        """Return an infrastructure retry queue name."""
+        """Возвращает имя очереди повтора для инфраструктурного сбоя."""
         return f"{queue_name}.infra.retry.{attempt}"
 
     @staticmethod
     def retry_attempt_from_queue(queue_name: str, candidate: str) -> int | None:
-        """Parse a regular retry queue name; ignore infra/foreign queues."""
+        """Разбирает имя обычной очереди повтора; чужие и инфраструктурные пропускает."""
         prefix = RabbitTopology.retry_queue_prefix(queue_name)
         if not candidate.startswith(prefix):
             return None
@@ -39,7 +39,7 @@ class RabbitTopology:
         attempt: int,
         policy: ExponentialBackoffRetryPolicy | None = None,
     ) -> float:
-        """Return the policy delay, preserving the default retry policy."""
+        """Возвращает задержку политики, используя стандартную при отсутствии настройки."""
         return (policy or ExponentialBackoffRetryPolicy()).delay_for_attempt(
             attempt=attempt
         )
@@ -66,7 +66,7 @@ class RabbitTopology:
         policy: ExponentialBackoffRetryPolicy | None = None,
         queue_name: str | None = None,
     ) -> RabbitQueue:
-        """Declare-by-caller queue with TTL then dead-letter to main."""
+        """Объявляет очередь с TTL и перенаправлением истёкших сообщений в основную."""
         queue_name = RabbitTopology.MAIN_QUEUE if queue_name is None else queue_name
         return RabbitQueue(
             name=RabbitTopology.retry_queue_name(queue_name, attempt),
@@ -86,7 +86,7 @@ class RabbitTopology:
         policy: ExponentialBackoffRetryPolicy | None = None,
         queue_name: str | None = None,
     ) -> RabbitQueue:
-        """Create the retry queue for transient infrastructure failures."""
+        """Создаёт очередь повторов для временных инфраструктурных сбоев."""
         queue_name = RabbitTopology.MAIN_QUEUE if queue_name is None else queue_name
         return RabbitQueue(
             name=RabbitTopology.infra_retry_queue_name(queue_name, attempt),
@@ -114,7 +114,7 @@ class RabbitTopology:
         *,
         infra_policy: ExponentialBackoffRetryPolicy | None = None,
     ) -> None:
-        """Declare main, DLQ and retry ladders for consumer and relay."""
+        """Объявляет основную очередь, DLQ и лестницы повторов для consumer и relay."""
         queue_name = RabbitTopology.MAIN_QUEUE if queue_name is None else queue_name
         dlq_name = RabbitTopology.DLQ_QUEUE if dlq_name is None else dlq_name
         policy = policy or ExponentialBackoffRetryPolicy()

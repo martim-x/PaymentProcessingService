@@ -59,7 +59,7 @@ class FastStreamPublisher(MessagePublisher):
 
     @staticmethod
     def ensure_confirmed(*, confirmation: object, subject: str) -> None:
-        """Reject missing and negative broker publisher confirms."""
+        """Отклоняет отсутствующее или отрицательное подтверждение публикации брокером."""
         if confirmation is None:
             raise PublisherUnavailable(message="broker did not confirm the publish")
         if isinstance(confirmation, Basic.Nack) or confirmation is False:

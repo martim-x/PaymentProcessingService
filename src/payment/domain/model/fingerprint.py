@@ -10,7 +10,7 @@ from payment.domain.model.value_objects import Money
 
 
 class PaymentFingerprint:
-    """Canonical hash calculation for idempotency request payloads."""
+    """Вычисляет канонический хеш тела запроса для проверки идемпотентности."""
 
     @staticmethod
     def canonical_amount(*, amount: Decimal) -> str:
@@ -19,27 +19,15 @@ class PaymentFingerprint:
 
     @staticmethod
     def _canonical(value: Any) -> Any:
-        if isinstance(
-            value,
-            Money,
-        ):
+        if isinstance(value, Money):
             return {
                 "amount": str(value.amount),
                 "currency": value.currency.value,
             }
-        if isinstance(
-            value,
-            Currency,
-        ):
+        if isinstance(value, Currency):
             return value.value
-        if isinstance(
-            value,
-            dict,
-        ):
-            typed_value = cast(
-                dict[Any, Any],
-                value,
-            )
+        if isinstance(value, dict):
+            typed_value = cast(dict[Any, Any], value)
             return {
                 str(key): PaymentFingerprint._canonical(item)
                 for key, item in sorted(
@@ -47,17 +35,8 @@ class PaymentFingerprint:
                     key=lambda pair: str(pair[0]),
                 )
             }
-        if isinstance(
-            value,
-            (
-                list,
-                tuple,
-            ),
-        ):
-            sequence_value = cast(
-                list[Any] | tuple[Any, ...],
-                value,
-            )
+        if isinstance(value, (list, tuple)):
+            sequence_value = cast(list[Any] | tuple[Any, ...], value)
             return [PaymentFingerprint._canonical(item) for item in sequence_value]
         return value
 

@@ -38,7 +38,7 @@ class Money:
 
     @staticmethod
     def from_raw(*, raw: Any) -> Decimal:
-        """Convert input via str, preserving the established Decimal semantics."""
+        """Преобразует ввод через str, сохраняя семантику Decimal."""
         try:
             return Decimal(str(raw))
         except (InvalidOperation, TypeError, ValueError) as exc:

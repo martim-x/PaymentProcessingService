@@ -23,6 +23,8 @@ from payment.domain.exceptions import (
 
 
 class ApiErrorHandlers:
+    """Преобразует ошибки приложения и домена в HTTP-ответы."""
+
     @classmethod
     def register(cls, app: FastAPI) -> None:
         app.exception_handler(RequestValidationError)(cls._request_validation_error)

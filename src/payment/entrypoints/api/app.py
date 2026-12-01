@@ -13,6 +13,8 @@ from payment.entrypoints.api.routers.payments import PaymentRoutes
 
 
 class PaymentApi:
+    """Создаёт FastAPI-приложение и связывает его жизненный цикл с контейнером."""
+
     @staticmethod
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:

@@ -12,6 +12,8 @@ from payment.domain.model.value_objects import IdempotencyKey
 
 
 class RequestDependencies:
+    """Проверяет заголовки запроса и предоставляет зависимости API."""
+
     @staticmethod
     async def require_api_key(
         request: Request,

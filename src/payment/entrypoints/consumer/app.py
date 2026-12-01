@@ -64,7 +64,7 @@ class PaymentConsumer:
         broker: RabbitBroker,
         dlq_name: str,
     ) -> tuple[PaymentCreatedMessage, PaymentId, Any] | None:
-        """Parse a payment event; send malformed or invalid IDs to the DLQ."""
+        """Разбирает событие платежа и отправляет некорректное сообщение в DLQ."""
         raw_payload = message.body
         try:
             payload = (

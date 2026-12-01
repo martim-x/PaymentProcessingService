@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 class MessageRedeliverer:
-    """Publishes retry/DLQ copies and safely settles their source messages."""
+    """Публикует копии для повтора или DLQ и подтверждает исходные сообщения."""
 
     @staticmethod
     async def ack_safely(*, message: RabbitMessage) -> None:
@@ -46,7 +46,10 @@ class MessageRedeliverer:
         queue: str,
         headers: dict[str, Any] | None = None,
     ) -> bool:
-        """Republish then ACK; on failure requeue the source message."""
+        """Повторно публикует сообщение и подтверждает исходное.
+
+        При сбое исходное сообщение возвращается в очередь.
+        """
         try:
             confirmation = await broker.publish(
                 payload,
@@ -76,7 +79,7 @@ class MessageRedeliverer:
         payload: Any,
         decision: FailureRoute,
     ) -> bool:
-        """Forward the retry counters selected by the failure route."""
+        """Передаёт счётчики повторов, выбранные маршрутом отказа."""
         headers = None
         if decision.action == "retry":
             headers = {

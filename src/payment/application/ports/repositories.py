@@ -12,6 +12,8 @@ from payment.domain.model.value_objects import PaymentId
 
 # Статусы задачи доставки webhook (таблица webhook_deliveries).
 class WebhookDeliveryStatus(StrEnum):
+    """Состояния доставки webhook-события."""
+
     PENDING = "pending"
     DELIVERING = "delivering"
     DELIVERED = "delivered"
@@ -22,6 +24,8 @@ class WebhookDeliveryStatus(StrEnum):
 # consumer'а ('local'). Второй режим нужен, чтобы не выдавать запись за
 # отправленную: sent остаётся честным флагом публикации.
 class OutboxDispatch(StrEnum):
+    """Режим обработки записи outbox: публикация relay или локальное хранение."""
+
     RELAY = "relay"
     LOCAL = "local"
 

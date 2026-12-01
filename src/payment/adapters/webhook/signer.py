@@ -14,7 +14,7 @@ from typing import Any
 
 
 class WebhookSigner:
-    """Webhook serializer and HMAC signer with shared verification policy."""
+    """Сериализатор webhook и HMAC-подпись с общей политикой проверки."""
 
     @staticmethod
     def serialize(payload: dict[str, Any]) -> bytes:

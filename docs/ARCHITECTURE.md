@@ -7,7 +7,7 @@
 
 ## Процессы и конвейеры
 
-Сервис состоит из шести контейнеров: `api`, `relay` и единственный `consumer` работают постоянно, `migrate` — одноразовый, плюс инфраструктурные PostgreSQL и RabbitMQ. Отдельного webhook-worker нет.
+Сервис состоит из шести контейнеров: `api`, `relay` и `consumer` работают постоянно, `migrate` — одноразовый, плюс PostgreSQL и RabbitMQ.
 
 | Процесс | Роль | Точка входа |
 |---|---|---|
@@ -31,7 +31,7 @@ relay ── SELECT ... WHERE sent=false AND failed=false AND dispatch='relay' F
 `                 → ack | retry через payments.new TTL-цепочку | payments.dlq`
 ```
 
-Единственная подписка consumer — `payments.new`; webhook выполняется тем же handler. Retry-лестницы существуют отдельно для обычных и инфраструктурных ошибок, но отдельной очереди/подписки webhook нет. Повторы используют общий лимит; после исчерпания сообщение направляется в `payments.dlq`.
+Consumer подписан на `payments.new` и выполняет оба шага до ACK. Retry-лестницы существуют отдельно для обычных и инфраструктурных ошибок; бюджет отказов общий, после исчерпания сообщение направляется в `payments.dlq`.
 
 ## Прикладные сценарии
 
@@ -108,7 +108,7 @@ relay ── SELECT ... WHERE sent=false AND failed=false AND dispatch='relay' F
 - `messaging/topology.py` — объявления основной очереди, двух лестниц retry (`retry.N` и `infra.retry.N`) и DLQ; бюджет отказов у лестниц общий.
 - `messaging/routing.py` — выбор маршрута при неудачной обработке и номер попытки.
 - `messaging/redelivery.py` — публикация копии в retry/DLQ и только затем `ack`; при сбое публикации — `nack requeue`.
-- `messaging/schemas.py` — структура транспортного сообщения (`PaymentCreatedMessage`); отдельного конверта webhook-очереди нет.
+- `messaging/schemas.py` — структура транспортного сообщения (`PaymentCreatedMessage`).
 - `messaging/connection.py` — подключение к брокеру с повторами.
 - `gateway/fake_gateway.py` — тестовая эмуляция внешнего платёжного шлюза, реализация `PaymentGateway`.
 - `webhook/http_sender.py` — HTTP-отправка webhook, реализация `WebhookSender`.
@@ -122,7 +122,7 @@ relay ── SELECT ... WHERE sent=false AND failed=false AND dispatch='relay' F
 - `api/schemas.py` — Pydantic-модели HTTP-запроса/ответа и лимиты полей. Это формат API, не доменная модель.
 - `api/dependencies.py` — проверка `X-API-Key`, `Idempotency-Key` и создание `PaymentService` для запроса.
 - `api/error_handlers.py` — отображение ошибок приложения/домена в HTTP-ответы.
-- `consumer/app.py` — регистрирует одну подписку на `payments.new`. Её handler вызывает `PaymentService.process_payment`, затем `WebhookService.deliver`, и подтверждает сообщение после успеха. Ошибки маршрутизируют исходное сообщение через retry/DLQ основного конвейера. Отдельной очереди и подписчика для webhook нет.
+- `consumer/app.py` — регистрирует подписку на `payments.new`. Handler вызывает `PaymentService.process_payment`, затем `WebhookService.deliver`, и подтверждает сообщение после успеха. Ошибки маршрутизируют исходное сообщение через retry/DLQ.
 
 - `relay/runner.py` — периодически запускает публикацию outbox и обрабатывает завершение процесса.
 
@@ -166,7 +166,7 @@ relay ── SELECT ... WHERE sent=false AND failed=false AND dispatch='relay' F
 
 ## Текущий runtime и границы документации
 
-1. **Один активный конвейер consumer.** `docker-compose.yml` запускает consumer, который подписывается только на `payments.new`. Один handler выполняет `PaymentService.process_payment`, затем `WebhookService.deliver` до ACK. Отдельной webhook-очереди или webhook-подписчика нет.
+1. **Последовательная обработка в consumer.** `docker-compose.yml` запускает consumer на `payments.new`; один handler выполняет `PaymentService.process_payment`, затем `WebhookService.deliver` до ACK (см. поток выше).
 2. **Сохранённый payload webhook не означает его отправку.** Во время финализации команда `payment.webhook` пишется в outbox с `dispatch='local'`: relay её не читает, `sent` не выставляется. Результат реальной HTTP-доставки ведётся в `webhook_deliveries`.
 3. **Повторная обработка.** Финализированный платёж не должен повторно проходить шлюз; при сбое webhook исходное сообщение `payments.new` повторяется, а `webhook_deliveries` обеспечивает сохранение состояния и идемпотентность доставки.
 4. **Стабильный `event_id`.** При финализации генерируется `uuid4().hex`; идентификатор хранится в `outbox` вместе с payload webhook и не меняется при повторной доставке. Исходное сообщение `payment.created` этого идентификатора не содержит.

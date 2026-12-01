@@ -17,6 +17,8 @@ from payment.entrypoints.api.schemas import (
 
 
 class PaymentRoutes:
+    """Определяет HTTP-маршруты создания и чтения платежей."""
+
     @classmethod
     def build_router(cls) -> APIRouter:
         router = APIRouter(

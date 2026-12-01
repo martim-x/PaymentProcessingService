@@ -18,7 +18,7 @@
 | docker-compose | `docker-compose.yml` |
 | README + примеры | этот файл, [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 
-Runtime запускает consumer-процесс с единственной активной подпиской `payments.new`: один обработчик вызывает `PaymentService`, затем `WebhookService.deliver`, и только после обоих шагов подтверждает сообщение. Отдельного webhook-конвейера нет — ни очереди, ни второго consumer'а.
+Runtime запускает consumer-процесс с единственной активной подпиской `payments.new`: один обработчик вызывает `PaymentService`, затем `WebhookService.deliver`, и только после обоих шагов подтверждает сообщение. Схема потока приведена ниже; детали — в [документе архитектуры](docs/ARCHITECTURE.md#процессы-и-конвейеры).
 
 ## Архитектура и паттерны
 
@@ -27,7 +27,7 @@ Runtime запускает consumer-процесс с единственной �
 - **Domain** (`src/payment/domain/`): `Payment` — сущность и корень агрегата, управляющий переходами `pending → succeeded/failed`. `Money`, `PaymentId`, `IdempotencyKey`, `WebhookUrl` — Value Objects. `PaymentCreated`, `PaymentSucceeded`, `PaymentFailed` — доменные события. `ExponentialBackoffRetryPolicy` — Policy.
 - **Application** (`src/payment/application/`): сервисы сценариев (`services/`) координируют шаги через UoW и порты; порты задают контракты репозиториев, Unit of Work, шлюза, webhook sender и publisher.
 - **Adapters** (`src/payment/adapters/`): реализации портов для SQLAlchemy/PostgreSQL, FastStream/RabbitMQ, fake gateway и HTTP webhook.
-- **Entrypoints** (`src/payment/entrypoints/`): FastAPI, единый consumer платежа и webhook, relay (публикация outbox).
+- **Entrypoints** (`src/payment/entrypoints/`): FastAPI, consumer и relay (публикация outbox).
 - **Composition root** (`src/payment/bootstrap.py`): собирает адаптеры и фабрики сервисов. Домен не зависит от FastAPI, SQLAlchemy или FastStream.
 
 Доменное событие описывает факт бизнес-модели; сообщение RabbitMQ — транспортный способ доставки, не то же самое.
@@ -61,7 +61,7 @@ Entrypoints (API / Consumer / Relay)
 
 ## Стек
 
-- **FastAPI** + Pydantic v2, **SQLAlchemy 2.0 async**, **PostgreSQL**
+- **FastAPI** + Pydantic v2, **SQLAlchemy 2.x async**, **PostgreSQL**
 - **FastStream** (RabbitMQ), **Alembic**, **Docker** + docker-compose
 - Слои: domain → application (services + ports) → adapters → entrypoints (DDD)
 
@@ -77,7 +77,7 @@ export PAYMENT_WEBHOOK_ALLOW_PRIVATE_HOSTS=true
 docker compose up --build -d
 ```
 
-Приложение отвергает пустые и известные заглушечные значения. `host.docker.internal` для локального приёмника разрешён только с `PAYMENT_WEBHOOK_ALLOW_PRIVATE_HOSTS=true`.
+Compose требует непустые `PAYMENT_API_KEY` и `PAYMENT_WEBHOOK_SECRET` (`${VAR:?}`); приложение дополнительно отвергает известные небезопасные заглушки. CI передаёт эфемерные случайные значения для тестового стека. `host.docker.internal` для локального приёмника разрешён только с `PAYMENT_WEBHOOK_ALLOW_PRIVATE_HOSTS=true`.
 
 Поднимаются сервисы: `postgres` (5433 → 5432), `rabbitmq` (5673, UI 15673, данные в
 volume `rabbitmqdata44`), одноразовый `migrate` (`alembic upgrade head`), `api`, `relay` и
@@ -316,9 +316,10 @@ PAYMENT_E2E_WEBHOOK_PORT=9000 \
   venv/bin/python -m pytest tests/e2e/test_failed_webhook_dlq.py -q
 ```
 
-Флаг `PAYMENT_WEBHOOK_ALLOW_PRIVATE_HOSTS=true` нужен не только первому `docker
-compose up`: каждый `up`/`start` пересоздаёт consumer и подставляет значение заново
-из окружения. Если флаг потерян, SSRF-гард отклоняет `host.docker.internal`
+Флаг `PAYMENT_WEBHOOK_ALLOW_PRIVATE_HOSTS=true` должен быть задан при создании/пересоздании
+контейнера. `docker compose up` может пересоздать контейнер и применить текущее окружение;
+`docker compose start` только запускает существующий контейнер с уже сохранённой конфигурацией.
+Если флаг не был передан при создании, SSRF-гард отклоняет `host.docker.internal`
 (`private address 172.17.0.1`), и webhook-сценарии видят 0 HTTP-запросов.
 `scripts/chaos_kill9.sh` поэтому запоминает флаг у работающего consumer'а и
 восстанавливает его при пересоздании.
@@ -368,6 +369,12 @@ Compose-проект явно.
 
 Проект требует Python ≥ 3.15.2; в CI используется Python 3.15.2.
 
+### Соглашения кода
+
+- Docstring классов и публичных методов пишите кратко по-русски: укажите ответственность, а детали контракта, ошибки или побочные эффекты — только если они неочевидны. Не пересказывайте тривиальное имя метода.
+- Имена классов — `PascalCase`, функций/методов и переменных — `snake_case`; название должно отражать предметную ответственность.
+- Класс отвечает за одну связную роль; не объединяйте несвязанные обязанности в одном классе и не дублируйте оркестрацию сценария в адаптере.
+
 ```bash
 python3.15 -m venv venv
 venv/bin/pip install --require-hashes -r requirements.lock
@@ -393,9 +400,9 @@ venv/bin/python -m pytest tests/e2e -q                   # e2e (нужен жи�
 pre-commit install   # ruff, Black, bandit, mypy, unit-тесты и базовые проверки файлов
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) — 6 job'ов:
-**ruff → mypy → bandit → unit (3.15.2) → integration (PG-сервис) → e2e
-(docker compose + chaos-скрипт + DLQ E2E)**. Runtime и test-зависимости закреплены
+GitHub Actions (`.github/workflows/ci.yml`) — 6 независимых job'ов без `needs`:
+ruff, mypy, bandit, unit (3.15.2), integration (PG-сервис) и e2e
+(docker compose + chaos-скрипт + DLQ E2E). Runtime и test-зависимости закреплены
 в `pyproject.toml`, полный hash-lock для Python 3.15 лежит в `requirements.lock`;
 Docker и CI устанавливают зависимости из него; версии самих инструментов качества
 зафиксированы в workflow, их транзитивные зависимости — нет.
@@ -405,7 +412,7 @@ Docker и CI устанавливают зависимости из него; в
 Сервисы создаются на каждый запрос (`Depends`-фабрика), UoW хранит сессию и защищён
 от повторного входа — иначе параллельные запросы смешали бы транзакции.
 
-Consumer подписан только на `payments.new`. Обработка платежа и HTTP-доставка webhook выполняются последовательно в одном handler, поэтому медленный webhook удерживает сообщение без ACK и занимает слот prefetch. Увеличение prefetch/числа consumer-реплик масштабирует именно этот объединённый путь: выделенного webhook-конвейера и отдельной подписки больше нет.
+Consumer подписан только на `payments.new`. Обработка платежа и HTTP-доставка webhook выполняются последовательно в одном handler, поэтому медленный webhook удерживает сообщение без ACK и занимает слот prefetch. Увеличение prefetch/числа consumer-реплик масштабирует именно этот объединённый путь.
 
 ### Интеграционные тесты
 

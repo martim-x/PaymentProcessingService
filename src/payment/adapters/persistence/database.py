@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import (
 
 
 class SqlAlchemyDatabase:
-    """Factories for SQLAlchemy persistence resources."""
+    """Фабрики ресурсов хранения на SQLAlchemy."""
 
     @staticmethod
     def make_engine(database_url: str) -> AsyncEngine:

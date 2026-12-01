@@ -81,34 +81,16 @@ class FailureRouter:
     def _death_records(headers: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         """Записи `x-death` как mapping'и.
 
-        Содержимое заголовка приходит от брокера и не типизировано, поэтому всё,
-        что не является списком словарей (битый или чужой формат), отбрасывается —
-        так же, как раньше при обходе неожиданного значения.
+        Содержимое заголовка приходит от брокера и не типизировано.
+        Элементы, не являющиеся отображениями, игнорируются.
         """
         raw = headers.get(BrokerRetryHeader.DEATH)
-        if not isinstance(
-            raw,
-            (
-                list,
-                tuple,
-            ),
-        ):
+        if not isinstance(raw, (list, tuple)):
             return []
         records: list[Mapping[str, Any]] = []
-        for item in cast(
-            "list[object] | tuple[object, ...]",
-            raw,
-        ):
-            if isinstance(
-                item,
-                Mapping,
-            ):
-                records.append(
-                    cast(
-                        "Mapping[str, Any]",
-                        item,
-                    )
-                )
+        for item in cast("list[object] | tuple[object, ...]", raw):
+            if isinstance(item, Mapping):
+                records.append(cast("Mapping[str, Any]", item))
         return records
 
     @staticmethod
